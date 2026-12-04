@@ -1,0 +1,629 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Proje dosyalarini olustur
+        run: |
+          mkdir -p .
+          cat > settings.gradle.kts <<'__EOF__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ReklamAtla"
+          include(":app")
+          __EOF__
+          mkdir -p .
+          cat > build.gradle.kts <<'__EOF__'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          __EOF__
+          mkdir -p .
+          cat > gradle.properties <<'__EOF__'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          kotlin.code.style=official
+          __EOF__
+          mkdir -p app
+          cat > app/build.gradle.kts <<'__EOF__'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.reklamatla"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.reklamatla"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          __EOF__
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="true"
+                  android:label="Reklam Atla"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".AdSkipperService"
+                      android:exported="true"
+                      android:label="Reklam Atla"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+              </application>
+
+          </manifest>
+          __EOF__
+          mkdir -p app/src/main/java/com/example/reklamatla
+          cat > app/src/main/java/com/example/reklamatla/Prefs.kt <<'__EOF__'
+          package com.example.reklamatla
+
+          import android.content.Context
+
+          object Prefs {
+              private const val FILE = "reklamatla"
+              private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+              fun enabled(c: Context): Boolean = sp(c).getBoolean("enabled", true)
+              fun setEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("enabled", v).apply()
+
+              /** Çalışacağı uygulamaların paket adları, her satırda bir tane. */
+              fun packagesText(c: Context): String = sp(c).getString("packages", "") ?: ""
+              fun setPackagesText(c: Context, text: String) = sp(c).edit().putString("packages", text).apply()
+              fun packages(c: Context): Set<String> =
+                  packagesText(c).split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+              /** Servisin en son gördüğü (kendimiz hariç) uygulama. */
+              fun lastPackage(c: Context): String = sp(c).getString("last", "") ?: ""
+              fun setLastPackage(c: Context, v: String) {
+                  if (lastPackage(c) != v) sp(c).edit().putString("last", v).apply()
+              }
+
+              fun clicks(c: Context): Int = sp(c).getInt("clicks", 0)
+              fun addClick(c: Context) = sp(c).edit().putInt("clicks", clicks(c) + 1).apply()
+
+              // ---- Otomatik reklam döngüsü: "Reklam izle" -> reklam -> X -> "Çarkı çevir" -> "Reklam izle" ...
+              fun loopEnabled(c: Context): Boolean = sp(c).getBoolean("loop", false)
+              fun setLoopEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("loop", v).apply()
+
+              /** Kaç kez "Reklam izle"ye otomatik basılabilir (kontrolsüz sonsuz döngüyü önler). */
+              fun loopMax(c: Context): Int = sp(c).getInt("loopMax", 10)
+              fun setLoopMax(c: Context, v: Int) = sp(c).edit().putInt("loopMax", v).apply()
+              fun loops(c: Context): Int = sp(c).getInt("loops", 0)
+              fun addLoop(c: Context) = sp(c).edit().putInt("loops", loops(c) + 1).apply()
+              fun resetLoops(c: Context) = sp(c).edit().putInt("loops", 0).apply()
+
+              /** Tanı: servisin seçili uygulamada ekranda gördüğü öğeler (sadece telefonda saklanır). */
+              fun dump(c: Context): String = sp(c).getString("dump", "") ?: ""
+              fun setDump(c: Context, v: String) = sp(c).edit().putString("dump", v).apply()
+          }
+          __EOF__
+          mkdir -p app/src/main/java/com/example/reklamatla
+          cat > app/src/main/java/com/example/reklamatla/AdSkipperService.kt <<'__EOF__'
+          package com.example.reklamatla
+
+          import android.accessibilityservice.AccessibilityService
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.util.Log
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+
+          /**
+           * Seçili uygulamalarda ekranı izler.
+           *  1) Kapatma düğmesi (X / Kapat / Atla) görünür ve aktif olunca, kısa bir doğrulama süresi sonra basar.
+           *  2) İsteğe bağlı döngü: reklam kapandıktan ~5 sn sonra "Reklam izle"ye, "Çarkı çevir" belirince ona basar.
+           */
+          class AdSkipperService : AccessibilityService() {
+
+              private class Found {
+                  var close: AccessibilityNodeInfo? = null
+                  var watch: AccessibilityNodeInfo? = null
+                  var spin: AccessibilityNodeInfo? = null
+              }
+
+              private val handler = Handler(Looper.getMainLooper())
+              private var lastEventScan = 0L
+              private var lastClick = 0L
+              private var lastCloseAt = 0L
+              private var lastAction = 0L
+              private var lastDump = 0L
+              private var lastDumpText = ""
+              private var pendingKey: String? = null
+              private var pendingSince = 0L
+              private var rescanScheduled = false
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  val pkg = event?.packageName?.toString() ?: return
+                  if (pkg != packageName && pkg != "com.android.systemui") {
+                      Prefs.setLastPackage(this, pkg)
+                  }
+                  val now = SystemClock.elapsedRealtime()
+                  if (now - lastEventScan < EVENT_THROTTLE_MS) return
+                  lastEventScan = now
+                  scan()
+              }
+
+              override fun onInterrupt() {}
+
+              private fun scheduleScan(delayMs: Long) {
+                  if (rescanScheduled) return
+                  rescanScheduled = true
+                  handler.postDelayed({
+                      rescanScheduled = false
+                      scan()
+                  }, delayMs.coerceAtLeast(100L))
+              }
+
+              private fun scan() {
+                  if (!Prefs.enabled(this)) return
+                  val root = rootInActiveWindow ?: return
+                  val pkg = root.packageName?.toString() ?: return
+                  if (pkg !in Prefs.packages(this)) return
+
+                  val now = SystemClock.elapsedRealtime()
+                  val labels = mutableListOf<String>()
+                  val found = walk(root, labels)
+                  maybeDump(now, labels)
+
+                  // 1) Kapatma düğmesi her zaman öncelikli
+                  val close = found.close
+                  if (close != null) {
+                      handleClose(pkg, close, now)
+                      return
+                  }
+                  pendingKey = null
+
+                  // 2) Otomatik döngü
+                  if (Prefs.loopEnabled(this)) handleLoop(found, now)
+              }
+
+              private fun handleClose(pkg: String, target: AccessibilityNodeInfo, now: Long) {
+                  // Düğme kısa süre bile olsa kararlı görünene kadar bekle (titreyen/geçici öğelere basmamak için)
+                  val key = pkg + "|" + describe(target)
+                  if (key != pendingKey) {
+                      pendingKey = key
+                      pendingSince = now
+                      scheduleScan(CONFIRM_MS + 100)
+                      return
+                  }
+                  if (now - pendingSince < CONFIRM_MS) {
+                      scheduleScan(CONFIRM_MS - (now - pendingSince) + 50)
+                      return
+                  }
+                  if (now - lastClick < COOLDOWN_MS) {
+                      scheduleScan(COOLDOWN_MS - (now - lastClick) + 50)
+                      return
+                  }
+                  if (click(target)) {
+                      Log.d(TAG, "Kapatma tıklandı: $key")
+                      lastClick = now
+                      lastCloseAt = now
+                      pendingKey = null
+                      Prefs.addClick(this)
+                  }
+              }
+
+              private fun handleLoop(f: Found, now: Long) {
+                  if (now - lastAction < ACTION_COOLDOWN_MS) {
+                      scheduleScan(ACTION_COOLDOWN_MS - (now - lastAction) + 50)
+                      return
+                  }
+
+                  // "Çarkı çevir" belirdiyse hemen bas
+                  val spin = f.spin
+                  if (spin != null) {
+                      if (click(spin)) {
+                          Log.d(TAG, "Çark çevir tıklandı")
+                          lastAction = now
+                      }
+                      return
+                  }
+
+                  // "Reklam izle": son kapatmadan en az 5 sn sonra ve sayaç sınırı dolmadıysa
+                  val watch = f.watch
+                  if (watch != null && Prefs.loops(this) < Prefs.loopMax(this)) {
+                      val wait = AFTER_CLOSE_WAIT_MS - (now - lastCloseAt)
+                      if (lastCloseAt != 0L && wait > 0) {
+                          scheduleScan(wait + 100)
+                          return
+                      }
+                      if (click(watch)) {
+                          Log.d(TAG, "Reklam izle tıklandı")
+                          lastAction = now
+                          Prefs.addLoop(this)
+                      }
+                  }
+              }
+
+              /** Ağacı tek geçişte gezer: kapatma / "reklam izle" / "çarkı çevir" düğmelerini ve tanı listesini çıkarır. */
+              private fun walk(root: AccessibilityNodeInfo, labels: MutableList<String>): Found {
+                  val f = Found()
+                  val queue = ArrayDeque<AccessibilityNodeInfo>()
+                  queue.add(root)
+                  var visited = 0
+                  while (queue.isNotEmpty() && visited < MAX_NODES) {
+                      val n = queue.removeFirst()
+                      visited++
+                      if (n.isVisibleToUser) {
+                          val label = labelOf(n)
+                          val id = n.viewIdResourceName.orEmpty()
+                          if ((label.isNotEmpty() || id.isNotEmpty()) && labels.size < 60) {
+                              labels.add(
+                                  label.replace('\n', ' ').take(30) +
+                                      " [" + id.substringAfterLast('/') + "]" +
+                                      (if (n.isClickable) " *" else "")
+                              )
+                          }
+                          val nl = norm(label)
+                          if (f.close == null && isCloseCandidate(n, nl)) f.close = n
+                          if (f.watch == null && n.isEnabled && isWatchLabel(nl)) f.watch = n
+                          if (f.spin == null && n.isEnabled && isSpinLabel(nl)) f.spin = n
+                      }
+                      for (i in 0 until n.childCount) {
+                          n.getChild(i)?.let { queue.add(it) }
+                      }
+                  }
+                  return f
+              }
+
+              private fun maybeDump(now: Long, labels: List<String>) {
+                  if (now - lastDump < 1500) return
+                  lastDump = now
+                  val s = labels.joinToString("\n")
+                  if (s != lastDumpText) {
+                      lastDumpText = s
+                      Prefs.setDump(this, s)
+                  }
+              }
+
+              private fun isCloseCandidate(node: AccessibilityNodeInfo, label: String): Boolean {
+                  if (!node.isEnabled) return false
+                  // "Kapat (5)" gibi geri sayım yazan düğmeler henüz hazır değil
+                  if (label.any { it.isDigit() }) return false
+                  // Yanlışlıkla reklamın kendisine / indirme düğmesine basma
+                  if (BLACKLIST.any { label.contains(it) }) return false
+
+                  val id = node.viewIdResourceName.orEmpty().lowercase()
+                  val byLabel = label in EXACT_LABELS || PHRASES.any { label.contains(it) }
+                  val byId = ID_HINTS.any { id.contains(it) }
+                  return byLabel || byId
+              }
+
+              private fun isWatchLabel(label: String) =
+                  label.contains("reklam izle") || label.contains("watch ad") || label.contains("watch video")
+
+              private fun isSpinLabel(label: String) =
+                  (label.contains("cark") && label.contains("cevir")) || label.contains("spin the wheel")
+
+              private fun click(node: AccessibilityNodeInfo): Boolean {
+                  var cur: AccessibilityNodeInfo? = node
+                  var depth = 0
+                  while (cur != null && depth < 4) {
+                      if (cur.isClickable && cur.isEnabled) {
+                          return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                      }
+                      cur = cur.parent
+                      depth++
+                  }
+                  return false
+              }
+
+              private fun labelOf(n: AccessibilityNodeInfo): String {
+                  val text = n.text?.toString().orEmpty()
+                  val desc = n.contentDescription?.toString().orEmpty()
+                  return (if (text.isNotBlank()) text else desc).trim()
+              }
+
+              private fun describe(n: AccessibilityNodeInfo) =
+                  "${n.viewIdResourceName}|${n.text}|${n.contentDescription}"
+
+              /** Türkçe harfleri sadeleştirip küçültür: "REKLAM İZLE" -> "reklam izle". */
+              private fun norm(s: String): String {
+                  val sb = StringBuilder()
+                  for (ch in s) {
+                      when (ch) {
+                          'İ', 'I', 'ı' -> sb.append('i')
+                          'Ç', 'ç' -> sb.append('c')
+                          'Ş', 'ş' -> sb.append('s')
+                          'Ğ', 'ğ' -> sb.append('g')
+                          'Ü', 'ü' -> sb.append('u')
+                          'Ö', 'ö' -> sb.append('o')
+                          '\u0307' -> {}
+                          else -> sb.append(ch.lowercaseChar())
+                      }
+                  }
+                  return sb.toString().trim()
+              }
+
+              companion object {
+                  private const val TAG = "ReklamAtla"
+                  private const val EVENT_THROTTLE_MS = 400L
+                  private const val CONFIRM_MS = 800L            // kapatma düğmesi bu süre görünür kalırsa bas
+                  private const val COOLDOWN_MS = 1500L          // iki kapatma tıklaması arası
+                  private const val ACTION_COOLDOWN_MS = 2500L   // iki döngü tıklaması arası
+                  private const val AFTER_CLOSE_WAIT_MS = 5000L  // kapatmadan sonra "Reklam izle"ye basmadan önce bekle
+                  private const val MAX_NODES = 3000
+
+                  // Aşağıdaki listeler norm() ile sadeleştirilmiş (küçük harf, ı/İ->i, ç->c ...) biçimde
+                  private val EXACT_LABELS = setOf(
+                      "x", "✕", "×", "✖", "╳", "close", "kapat", "skip", "atla", "dismiss"
+                  )
+                  private val PHRASES = listOf(
+                      "close ad", "skip ad", "skip ads", "close advertisement",
+                      "reklami kapat", "reklami atla"
+                  )
+                  private val ID_HINTS = listOf("close", "skip", "dismiss")
+                  private val BLACKLIST = listOf(
+                      "install", "indir", "yukle", "download", "open", "learn more",
+                      "daha fazla", "buy", "satin", "shop"
+                  )
+              }
+          }
+          __EOF__
+          mkdir -p app/src/main/java/com/example/reklamatla
+          cat > app/src/main/java/com/example/reklamatla/MainActivity.kt <<'__EOF__'
+          package com.example.reklamatla
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.InputType
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.Switch
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              private lateinit var status: TextView
+              private lateinit var info: TextView
+              private lateinit var dump: TextView
+              private lateinit var pkgs: EditText
+              private lateinit var loopMax: EditText
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val pad = (16 * resources.displayMetrics.density).toInt()
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad, pad, pad)
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "Reklam Atla"
+                      textSize = 24f
+                      gravity = Gravity.START
+                  })
+
+                  status = TextView(this).apply { textSize = 16f; setPadding(0, pad, 0, pad / 2) }
+                  root.addView(status)
+
+                  root.addView(Button(this).apply {
+                      text = "Erişilebilirlik ayarlarını aç"
+                      setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                  })
+
+                  root.addView(Switch(this).apply {
+                      text = "Reklam kapatma açık"
+                      isChecked = Prefs.enabled(this@MainActivity)
+                      setPadding(0, pad, 0, pad / 2)
+                      setOnCheckedChangeListener { _, v -> Prefs.setEnabled(this@MainActivity, v) }
+                  })
+
+                  root.addView(Switch(this).apply {
+                      text = "Otomatik döngü (Reklam izle → X → Çarkı çevir → ...)"
+                      isChecked = Prefs.loopEnabled(this@MainActivity)
+                      setPadding(0, pad / 2, 0, pad / 2)
+                      setOnCheckedChangeListener { _, v -> Prefs.setLoopEnabled(this@MainActivity, v) }
+                  })
+
+                  root.addView(TextView(this).apply { text = "Döngüde en fazla kaç kez 'Reklam izle'ye basılsın:" })
+                  loopMax = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      setText(Prefs.loopMax(this@MainActivity).toString())
+                  }
+                  root.addView(loopMax)
+
+                  root.addView(Button(this).apply {
+                      text = "Döngü sayacını sıfırla"
+                      setOnClickListener {
+                          Prefs.resetLoops(this@MainActivity)
+                          refresh()
+                      }
+                  })
+
+                  root.addView(TextView(this).apply {
+                      text = "\nÇalışacağı uygulamalar (paket adı, her satıra bir tane):"
+                  })
+                  pkgs = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                      minLines = 3
+                      gravity = Gravity.TOP
+                      setText(Prefs.packagesText(this@MainActivity))
+                  }
+                  root.addView(pkgs)
+
+                  root.addView(Button(this).apply {
+                      text = "Son görülen uygulamayı ekle"
+                      setOnClickListener {
+                          val last = Prefs.lastPackage(this@MainActivity)
+                          if (last.isEmpty()) {
+                              toast("Henüz bir uygulama görülmedi. Servisi aç, oyuna/uygulamaya git, sonra buraya dön.")
+                          } else if (!pkgs.text.lines().map { it.trim() }.contains(last)) {
+                              val cur = pkgs.text.toString().trimEnd()
+                              pkgs.setText(if (cur.isEmpty()) last else "$cur\n$last")
+                              save()
+                              toast("Eklendi: $last")
+                          }
+                          refresh()
+                      }
+                  })
+
+                  root.addView(Button(this).apply {
+                      text = "Kaydet"
+                      setOnClickListener { save(); toast("Kaydedildi") }
+                  })
+
+                  info = TextView(this).apply { setPadding(0, pad, 0, pad / 2) }
+                  root.addView(info)
+
+                  root.addView(TextView(this).apply {
+                      text = "Tanı: seçili uygulamada ekranda görülen öğeler (* = tıklanabilir)"
+                      setPadding(0, pad / 2, 0, 0)
+                  })
+                  dump = TextView(this).apply {
+                      textSize = 12f
+                      setTextIsSelectable(true)
+                  }
+                  root.addView(dump)
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+              }
+
+              private fun save() {
+                  Prefs.setPackagesText(this, pkgs.text.toString())
+                  Prefs.setLoopMax(this, loopMax.text.toString().toIntOrNull() ?: 10)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  save()
+              }
+
+              private fun refresh() {
+                  status.text = if (serviceEnabled()) "Servis: AÇIK ✓" else "Servis: KAPALI — ayarlardan 'Reklam Atla'yı etkinleştir"
+                  info.text = "Otomatik kapatma: ${Prefs.clicks(this)}\n" +
+                      "Döngü: ${Prefs.loops(this)} / ${Prefs.loopMax(this)}\n" +
+                      "Son görülen uygulama: ${Prefs.lastPackage(this).ifEmpty { "-" }}"
+                  dump.text = Prefs.dump(this).ifEmpty { "(henüz tarama yok — oyuna gidip bir süre kal, sonra buraya dön)" }
+              }
+
+              private fun serviceEnabled(): Boolean {
+                  val enabled = Settings.Secure.getString(
+                      contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                  ) ?: return false
+                  return enabled.contains(packageName) && enabled.contains("AdSkipperService")
+              }
+
+              private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+          }
+          __EOF__
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="200"
+              android:description="@string/service_desc"
+              android:settingsActivity=".MainActivity" />
+          __EOF__
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/ad_strings.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="service_desc">Seçtiğin uygulamalarda reklamın kapatma düğmesi (X / Kapat / Atla) aktif olunca otomatik olarak dokunur. Ekrandaki öğeleri okuyabilmesi için erişilebilirlik izni gerekir.</string>
+          </resources>
+          __EOF__
+
+      - name: Android SDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: APK derle
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReklamAtla-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Release olustur
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Reklam Atla build ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
