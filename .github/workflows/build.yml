@@ -156,9 +156,30 @@ jobs:
               fun addLoop(c: Context) = sp(c).edit().putInt("loops", loops(c) + 1).apply()
               fun resetLoops(c: Context) = sp(c).edit().putInt("loops", 0).apply()
 
-              /** Tanı: servisin seçili uygulamada ekranda gördüğü öğeler (sadece telefonda saklanır). */
-              fun dump(c: Context): String = sp(c).getString("dump", "") ?: ""
-              fun setDump(c: Context, v: String) = sp(c).edit().putString("dump", v).apply()
+              /** Tanı: servisin seçili uygulamada gördüğü son birkaç FARKLI ekran (sadece telefonda saklanır). */
+              private const val SEP = "\u0001"
+
+              fun pushDump(c: Context, text: String) {
+                  val list = (sp(c).getString("dumps", "") ?: "").split(SEP).filter { it.isNotEmpty() }.toMutableList()
+                  list.add(0, text)
+                  while (list.size > 4) list.removeAt(list.size - 1)
+                  sp(c).edit().putString("dumps", list.joinToString(SEP)).apply()
+              }
+
+              fun dumpsText(c: Context): String =
+                  (sp(c).getString("dumps", "") ?: "").split(SEP).filter { it.isNotEmpty() }
+                      .joinToString("\n──────────\n")
+
+              /** Son tıklamalar (neye, ne zaman bastığı). */
+              fun addLog(c: Context, line: String) {
+                  val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                  val list = logText(c).split("\n").filter { it.isNotEmpty() }.toMutableList()
+                  list.add(0, "$time  $line")
+                  while (list.size > 10) list.removeAt(list.size - 1)
+                  sp(c).edit().putString("log", list.joinToString("\n")).apply()
+              }
+
+              fun logText(c: Context): String = sp(c).getString("log", "") ?: ""
           }
           __EOF__
           mkdir -p app/src/main/java/com/example/reklamatla
@@ -192,7 +213,7 @@ jobs:
               private var lastCloseAt = 0L
               private var lastAction = 0L
               private var lastDump = 0L
-              private var lastDumpText = ""
+              private var lastSig = ""
               private var pendingKey: String? = null
               private var pendingSince = 0L
               private var rescanScheduled = false
@@ -261,6 +282,7 @@ jobs:
                   }
                   if (click(target)) {
                       Log.d(TAG, "Kapatma tıklandı: $key")
+                      Prefs.addLog(this, "KAPAT  $key")
                       lastClick = now
                       lastCloseAt = now
                       pendingKey = null
@@ -279,6 +301,7 @@ jobs:
                   if (spin != null) {
                       if (click(spin)) {
                           Log.d(TAG, "Çark çevir tıklandı")
+                          Prefs.addLog(this, "ÇARK ÇEVİR  " + describe(spin))
                           lastAction = now
                       }
                       return
@@ -294,6 +317,7 @@ jobs:
                       }
                       if (click(watch)) {
                           Log.d(TAG, "Reklam izle tıklandı")
+                          Prefs.addLog(this, "REKLAM İZLE  " + describe(watch))
                           lastAction = now
                           Prefs.addLoop(this)
                       }
@@ -321,8 +345,9 @@ jobs:
                           }
                           val nl = norm(label)
                           if (f.close == null && isCloseCandidate(n, nl)) f.close = n
-                          if (f.watch == null && n.isEnabled && isWatchLabel(nl)) f.watch = n
-                          if (f.spin == null && n.isEnabled && isSpinLabel(nl)) f.spin = n
+                          val buttonLike = n.isEnabled && nl.length <= 25 && clickableNear(n)
+                          if (f.watch == null && buttonLike && isWatchLabel(nl)) f.watch = n
+                          if (f.spin == null && buttonLike && isSpinLabel(nl)) f.spin = n
                       }
                       for (i in 0 until n.childCount) {
                           n.getChild(i)?.let { queue.add(it) }
@@ -331,15 +356,18 @@ jobs:
                   return f
               }
 
+              /** Ekran gerçekten değiştiyse (sayılar hariç, çark animasyonu sayılmaz) listeyi kaydeder. */
               private fun maybeDump(now: Long, labels: List<String>) {
                   if (now - lastDump < 1500) return
                   lastDump = now
-                  val s = labels.joinToString("\n")
-                  if (s != lastDumpText) {
-                      lastDumpText = s
-                      Prefs.setDump(this, s)
-                  }
+                  val sig = labels.filter { l -> l.none { it.isDigit() } }.joinToString("|")
+                  if (sig == lastSig) return
+                  lastSig = sig
+                  Prefs.pushDump(this, labels.joinToString("\n"))
               }
+
+              private fun clickableNear(n: AccessibilityNodeInfo): Boolean =
+                  n.isClickable || n.parent?.isClickable == true
 
               private fun isCloseCandidate(node: AccessibilityNodeInfo, label: String): Boolean {
                   if (!node.isEnabled) return false
@@ -539,7 +567,7 @@ jobs:
                   root.addView(info)
 
                   root.addView(TextView(this).apply {
-                      text = "Tanı: seçili uygulamada ekranda görülen öğeler (* = tıklanabilir)"
+                      text = "Tanı: seçili uygulamada görülen son ekranlar, en yenisi üstte (* = tıklanabilir)"
                       setPadding(0, pad / 2, 0, 0)
                   })
                   dump = TextView(this).apply {
@@ -570,8 +598,9 @@ jobs:
                   status.text = if (serviceEnabled()) "Servis: AÇIK ✓" else "Servis: KAPALI — ayarlardan 'Reklam Atla'yı etkinleştir"
                   info.text = "Otomatik kapatma: ${Prefs.clicks(this)}\n" +
                       "Döngü: ${Prefs.loops(this)} / ${Prefs.loopMax(this)}\n" +
-                      "Son görülen uygulama: ${Prefs.lastPackage(this).ifEmpty { "-" }}"
-                  dump.text = Prefs.dump(this).ifEmpty { "(henüz tarama yok — oyuna gidip bir süre kal, sonra buraya dön)" }
+                      "Son görülen uygulama: ${Prefs.lastPackage(this).ifEmpty { "-" }}\n\n" +
+                      "Son tıklamalar:\n${Prefs.logText(this).ifEmpty { "-" }}"
+                  dump.text = Prefs.dumpsText(this).ifEmpty { "(henüz tarama yok — oyuna gidip bir süre kal, sonra buraya dön)" }
               }
 
               private fun serviceEnabled(): Boolean {
